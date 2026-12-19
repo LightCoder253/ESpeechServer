@@ -4,7 +4,8 @@ import os
 import subprocess
 import tempfile
 import speech_recognition as sr
-from gtts import gTTS
+import edge_tts
+import asyncio
 from io import BytesIO
 
 app = Flask(__name__)
@@ -42,9 +43,6 @@ def upload_audio():
 
             input_file = os.path.join(temp_dir, 'recording')
             output_file = os.path.join(temp_dir, 'recording.wav')
-
-            # WAV files from ESP32 can be used directly.
-            # Other formats are converted using FFmpeg.
 
             if audio_data[:4] == b'RIFF':
                 with open(output_file, 'wb') as f:
@@ -103,7 +101,7 @@ def speech_to_text(file_name):
 
 
 # ==========================================
-# TEXT TO SPEECH
+# TEXT TO SPEECH - EDGE TTS
 # ==========================================
 
 @app.route('/speak', methods=['POST'])
@@ -111,7 +109,6 @@ def speak():
 
     try:
         data = request.get_json(silent=True) or {}
-
         text = data.get('text', '').strip()
 
         if not text:
@@ -119,16 +116,30 @@ def speak():
                 'error': 'No text received'
             }), 400
 
-        # Generate English speech.
-        audio = gTTS(
-            text=text,
-            lang='en',
-            slow=False
-        )
+        async def generate_audio():
 
-        audio_buffer = BytesIO()
-        audio.write_to_fp(audio_buffer)
-        audio_buffer.seek(0)
+            communicate = edge_tts.Communicate(
+                text,
+                voice="en-US-AriaNeural"
+            )
+
+            audio_buffer = BytesIO()
+
+            async for chunk in communicate.stream():
+
+                if chunk["type"] == "audio":
+                    audio_buffer.write(chunk["data"])
+
+            audio_buffer.seek(0)
+
+            return audio_buffer
+
+        audio_buffer = asyncio.run(generate_audio())
+
+        if audio_buffer.getbuffer().nbytes == 0:
+            return jsonify({
+                'error': 'No audio was generated'
+            }), 500
 
         return send_file(
             audio_buffer,
