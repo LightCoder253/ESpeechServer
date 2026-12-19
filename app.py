@@ -1,11 +1,14 @@
 
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_file
 import os
 import subprocess
 import tempfile
 import speech_recognition as sr
+from gtts import gTTS
+from io import BytesIO
 
 app = Flask(__name__)
+
 
 @app.route('/', methods=['GET'])
 def home():
@@ -20,40 +23,57 @@ def health():
     return jsonify({'status': 'healthy'}), 200
 
 
+# ==========================================
+# SPEECH TO TEXT
+# ==========================================
+
 @app.route('/uploadAudio', methods=['POST'])
 def upload_audio():
+
     try:
         audio_data = request.get_data()
 
         if not audio_data:
-            return jsonify({'error': 'No audio received'}), 400
+            return jsonify({
+                'error': 'No audio received'
+            }), 400
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            input_file = os.path.join(temp_dir, 'recording.m4a')
+
+            input_file = os.path.join(temp_dir, 'recording')
             output_file = os.path.join(temp_dir, 'recording.wav')
 
-            with open(input_file, 'wb') as f:
-                f.write(audio_data)
+            # WAV files from ESP32 can be used directly.
+            # Other formats are converted using FFmpeg.
 
-            # Convert M4A to WAV
-            result = subprocess.run(
-                [
-                    'ffmpeg', '-y',
-                    '-i', input_file,
-                    '-ac', '1',
-                    '-ar', '16000',
-                    '-sample_fmt', 's16',
-                    output_file
-                ],
-                capture_output=True,
-                text=True
-            )
+            if audio_data[:4] == b'RIFF':
+                with open(output_file, 'wb') as f:
+                    f.write(audio_data)
 
-            if result.returncode != 0:
-                return jsonify({
-                    'error': 'Audio conversion failed',
-                    'details': result.stderr[-1500:]
-                }), 500
+            else:
+                input_file += '.m4a'
+
+                with open(input_file, 'wb') as f:
+                    f.write(audio_data)
+
+                result = subprocess.run(
+                    [
+                        'ffmpeg', '-y',
+                        '-i', input_file,
+                        '-ac', '1',
+                        '-ar', '16000',
+                        '-sample_fmt', 's16',
+                        output_file
+                    ],
+                    capture_output=True,
+                    text=True
+                )
+
+                if result.returncode != 0:
+                    return jsonify({
+                        'error': 'Audio conversion failed',
+                        'details': result.stderr[-1500:]
+                    }), 500
 
             transcription = speech_to_text(output_file)
 
@@ -66,6 +86,7 @@ def upload_audio():
 
 
 def speech_to_text(file_name):
+
     recognizer = sr.Recognizer()
 
     with sr.AudioFile(file_name) as source:
@@ -81,6 +102,52 @@ def speech_to_text(file_name):
         return f"Speech recognition error: {e}"
 
 
+# ==========================================
+# TEXT TO SPEECH
+# ==========================================
+
+@app.route('/speak', methods=['POST'])
+def speak():
+
+    try:
+        data = request.get_json(silent=True) or {}
+
+        text = data.get('text', '').strip()
+
+        if not text:
+            return jsonify({
+                'error': 'No text received'
+            }), 400
+
+        # Generate English speech.
+        audio = gTTS(
+            text=text,
+            lang='en',
+            slow=False
+        )
+
+        audio_buffer = BytesIO()
+        audio.write_to_fp(audio_buffer)
+        audio_buffer.seek(0)
+
+        return send_file(
+            audio_buffer,
+            mimetype='audio/mpeg',
+            as_attachment=False,
+            download_name='speech.mp3'
+        )
+
+    except Exception as e:
+        return jsonify({
+            'error': str(e)
+        }), 500
+
+
 if __name__ == '__main__':
+
     port = int(os.environ.get('PORT', 10000))
-    app.run(host='0.0.0.0', port=port)
+
+    app.run(
+        host='0.0.0.0',
+        port=port
+    )
