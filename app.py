@@ -1,6 +1,8 @@
 
 from flask import Flask, request, jsonify
 import os
+import subprocess
+import tempfile
 import speech_recognition as sr
 
 app = Flask(__name__)
@@ -26,16 +28,38 @@ def upload_audio():
         if not audio_data:
             return jsonify({'error': 'No audio received'}), 400
 
-        file_name = 'recording.wav'
+        with tempfile.TemporaryDirectory() as temp_dir:
+            input_file = os.path.join(temp_dir, 'recording.m4a')
+            output_file = os.path.join(temp_dir, 'recording.wav')
 
-        with open(file_name, 'wb') as f:
-            f.write(audio_data)
+            with open(input_file, 'wb') as f:
+                f.write(audio_data)
 
-        transcription = speech_to_text(file_name)
+            # Convert M4A to WAV
+            result = subprocess.run(
+                [
+                    'ffmpeg', '-y',
+                    '-i', input_file,
+                    '-ac', '1',
+                    '-ar', '16000',
+                    '-sample_fmt', 's16',
+                    output_file
+                ],
+                capture_output=True,
+                text=True
+            )
 
-        return jsonify({
-            'transcription': transcription
-        }), 200
+            if result.returncode != 0:
+                return jsonify({
+                    'error': 'Audio conversion failed',
+                    'details': result.stderr[-1500:]
+                }), 500
+
+            transcription = speech_to_text(output_file)
+
+            return jsonify({
+                'transcription': transcription
+            }), 200
 
     except Exception as e:
         return jsonify({'error': str(e)}), 500
